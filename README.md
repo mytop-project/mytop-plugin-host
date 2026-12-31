@@ -5,10 +5,7 @@ Shared code for droidtop, Pythia, Enginehost and droidtop-agent: the plugin host
 One of the shared libraries of mytop-project/tracker#867, in the split the owner approved on 2026-11-21
 (mytop-project/tracker#960, step 1.0). Where its code comes from: new.
 
-**Shared code with versions, not releases** (owner, 2026-11-21: "these libraries aren't standalone… They're shared
-code", then "we still make pinned versions, we just don't make releases. We can build them for testing and stuff, we
-wanna be able to use versioning"). Programs pin a version tag (vX.Y.Z). CI here builds and tests the library and
-builds the programs that pin it against each change; it publishes no releases or release builds.
+**Versioned shared source, not a standalone application.** Rust tests, API checks and the bounded synthetic CPython ABI fixture qualify exact source releases. They do not claim a production desktop plugin installer or runtime. Unstable/testing use channel-qualified version tags; stable uses the pinned `vX.Y.Z` tag. Develop is integration only.
 
 - **Platform-neutral:** no Android-only code; an Android adapter, where one is needed, is a separate, marked module.
   The programs also target mobile Linux.

@@ -2,19 +2,78 @@ name: Library spec
 
 on:
   push:
+    branches: [develop, unstable, testing, stable]
   pull_request:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the exact qualified shared source version
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
-  # The library's published spec (mytop-project/droidtop-platforms library-spec.yml): its Kotlin API dumps, AIDL
+  # The library's published spec (mytop-project/oniidroid-platforms library-spec.yml): its Kotlin API dumps, AIDL
   # files and Rust API listings, which a program compares before moving to a new release (the owner,
   # 2026-12-11: "implement that library spec in EVERY library"). Rust listings must match the code; since the
   # last release AIDL only grows and other breaking changes need a breaking version.
   spec:
-    uses: mytop-project/droidtop-platforms/.github/workflows/library-spec.yml@c4b252eff7bd9610a5df0ba451086b8dae2cbf09
+    uses: mytop-project/oniidroid-platforms/.github/workflows/library-spec.yml@c4b252eff7bd9610a5df0ba451086b8dae2cbf09
     with:
       platforms-ref: c4b252eff7bd9610a5df0ba451086b8dae2cbf09
       rust: true
+
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Native Rust workspace tests
+        run: cargo test --locked --workspace
+
+  python-abi:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install sandbox for synthetic conformance
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      - name: Exercise synthetic native plugin ABI
+        run: |
+          command -v bwrap
+          python3 -I tests/test_python_abi.py
+  release:
+    if: github.server_url == 'https://github.com' && github.event_name == 'workflow_dispatch' && inputs.publish && github.ref_type == 'branch' && contains(fromJSON('["unstable","testing","stable"]'), github.ref_name)
+    needs: [test, spec, python-abi]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Publish exact qualified shared source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$GITHUB_REF_NAME" --jq .object.sha)" = "$GITHUB_SHA"
+          version="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\([0-9.]*\)"/\1/p' Cargo.toml)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag="v$version"
+          args=()
+          if [[ "$GITHUB_REF_NAME" == stable ]]; then args+=(--latest); else tag="$tag-$GITHUB_REF_NAME"; args+=(--prerelease --latest=false); fi
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then exit 1; fi
+          mkdir out
+          git archive --format=tar.gz --prefix="mytop-plugin-host-$version/" HEAD > out/shared-source.tar.gz
+          printf '%s\n' "$GITHUB_SHA" > out/source-revision.txt
+          git ls-tree -r HEAD | awk '$1 == "160000"' > out/submodule-revisions.txt
+          (cd out && sha256sum shared-source.tar.gz source-revision.txt submodule-revisions.txt > SHA256SUMS)
+          gh release create "$tag" out/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "mytop-plugin-host $version ($GITHUB_REF_NAME)" --notes "Native tests and public API spec checks passed on exact $GITHUB_REF_NAME source $GITHUB_SHA. Shared library source only, not an installable application. Submodule revisions are recorded for reproducible checkout." "${args[@]}"
